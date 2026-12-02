@@ -143,6 +143,56 @@ defmodule Remit.Commit do
     new_commits
   end
 
+  @max_run_length 10
+  @max_run_gap_seconds 60
+
+  # Turns commits into display rows, collapsing long runs of commits by the same authors in the same repo made at about the same time (e.g. a big batch pushed at once), so they don't crowd out everything else.
+  #
+  # Returns a list of `{:commit, commit}`, `{:show_more, run_key, hidden_count, author_count}` and `{:show_less, run_key, hidden_count, author_count}`.
+  # A run's key is the ID of its oldest commit, which stays the same when newer commits join the run.
+  def collapse_runs(commits, expanded_run_keys) do
+    commits |> runs() |> Enum.flat_map(&run_rows(&1, expanded_run_keys))
+  end
+
+  def run_key_for(commits, commit_id) do
+    commits
+    |> runs()
+    |> Enum.find_value(fn run -> if Enum.any?(run, &(&1.id == commit_id)), do: List.last(run).id end)
+  end
+
+  defp runs(commits), do: Enum.chunk_while(commits, [], &chunk_run/2, &{:cont, Enum.reverse(&1), []})
+
+  defp chunk_run(commit, []), do: {:cont, [commit]}
+
+  defp chunk_run(commit, [prev | _] = acc) do
+    if same_run?(prev, commit), do: {:cont, [commit | acc]}, else: {:cont, Enum.reverse(acc), [commit]}
+  end
+
+  defp same_run?(prev, commit) do
+    commit.usernames != [] &&
+      !commit.date_separator_before &&
+      prev.repo == commit.repo &&
+      author_set(prev) == author_set(commit) &&
+      abs(DateTime.diff(prev.committed_at, commit.committed_at)) <= @max_run_gap_seconds
+  end
+
+  defp author_set(commit), do: commit.usernames |> Enum.map(&String.downcase/1) |> MapSet.new()
+
+  defp run_rows(run, _expanded_run_keys) when length(run) <= @max_run_length, do: Enum.map(run, &{:commit, &1})
+
+  defp run_rows(run, expanded_run_keys) do
+    key = List.last(run).id
+    hidden_count = length(run) - (@max_run_length - 1)
+    author_count = run |> hd() |> author_set() |> MapSet.size()
+
+    if key in expanded_run_keys do
+      Enum.map(run, &{:commit, &1}) ++ [{:show_less, key, hidden_count, author_count}]
+    else
+      (run |> Enum.take(@max_run_length - 1) |> Enum.map(&{:commit, &1})) ++
+        [{:show_more, key, hidden_count, author_count}]
+    end
+  end
+
   defp author_in_email?(commit, username) do
     commit.usernames
     |> Enum.map(&String.downcase/1)

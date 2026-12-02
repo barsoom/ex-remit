@@ -71,8 +71,18 @@ Hooks.ScrollToTarget = {
       let id = this.el.href.split("#")[1]
       e.preventDefault()
 
-      // `block: "center"` because the default `"start"` means it's likely to end up right under a sticky date header.
-      document.getElementById(id).scrollIntoView({ block: "center" })
+      // The target may be hidden in a collapsed run of commits, which the server expands on click. Wait for it to appear.
+      const scroll = (attemptsLeft) => {
+        const target = document.getElementById(id)
+        if (!target) {
+          if (attemptsLeft > 0) setTimeout(() => scroll(attemptsLeft - 1), 50)
+          return
+        }
+
+        // `block: "center"` because the default `"start"` means it's likely to end up right under a sticky date header.
+        target.scrollIntoView({ block: "center" })
+      }
+      scroll(40)
     })
   }
 }

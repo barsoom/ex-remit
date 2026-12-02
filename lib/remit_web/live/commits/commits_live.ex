@@ -30,7 +30,20 @@ defmodule RemitWeb.CommitsLive do
 
   @impl Phoenix.LiveView
   def handle_event("selected", %{"id" => id}, socket) do
-    {:noreply, assign_selected_id(socket, id)}
+    socket
+    |> assign_selected_id(id)
+    |> expand_run_of_selected()
+    |> noreply()
+  end
+
+  @impl Phoenix.LiveView
+  def handle_event("expand_run", %{"key" => key}, socket) do
+    {:noreply, update(socket, :expanded_run_keys, &MapSet.put(&1, String.to_integer(key)))}
+  end
+
+  @impl Phoenix.LiveView
+  def handle_event("collapse_run", %{"key" => key}, socket) do
+    {:noreply, update(socket, :expanded_run_keys, &MapSet.delete(&1, String.to_integer(key)))}
   end
 
   @impl Phoenix.LiveView
@@ -142,7 +155,7 @@ defmodule RemitWeb.CommitsLive do
 
       commits ->
         socket
-        |> assign_commits(Enum.slice(commits ++ commits(socket), 0, @max_commits))
+        |> keep_my_commits_visible(&assign_commits(&1, Enum.slice(commits ++ commits(&1), 0, @max_commits)))
         |> assign_stats()
         |> assign_comment_counts()
         |> noreply()
@@ -195,6 +208,8 @@ defmodule RemitWeb.CommitsLive do
     socket
     |> assign(username: github_login(session))
     |> assign(your_last_selected_commit_id: nil)
+    |> assign(commits: [])
+    |> assign(expanded_run_keys: MapSet.new())
     |> assign(commits_of_author: "all")
     |> assign(projects_of_team: get_filter(session, "commits", "projects_of_team", "all"))
     |> assign(members_of_team: get_filter(session, "commits", "members_of_team", "all"))
@@ -342,7 +357,7 @@ defmodule RemitWeb.CommitsLive do
 
   def assign_current_commits(socket) do
     socket
-    |> assign_commits(load_commits_for_display(socket))
+    |> keep_my_commits_visible(&assign_commits(&1, load_commits_for_display(&1)))
     |> assign_truncation()
     |> assign_comment_counts()
   end
@@ -385,6 +400,46 @@ defmodule RemitWeb.CommitsLive do
 
   defp assign_selected_id(socket, id) when is_integer(id), do: assign(socket, your_last_selected_commit_id: id)
   defp assign_selected_id(socket, id) when is_binary(id), do: assign_selected_id(socket, String.to_integer(id))
+
+  # Replaces the commits via `fun`, then expands any run that now hides one of your commits (the one you last selected, and any you're reviewing) that was visible before, e.g. when new commits join the top of its run. Runs you collapsed yourself stay collapsed.
+  defp keep_my_commits_visible(socket, fun) do
+    visible_ids = visible_commit_ids(socket)
+    were_visible = socket |> my_commit_ids() |> Enum.filter(&(&1 in visible_ids))
+
+    socket |> fun.() |> expand_runs_hiding(were_visible)
+  end
+
+  # E.g. when following the "oldest unreviewed" link to a commit hidden in a collapsed run.
+  defp expand_run_of_selected(socket), do: expand_runs_hiding(socket, [socket.assigns.your_last_selected_commit_id])
+
+  defp expand_runs_hiding(socket, ids) do
+    commits = commits(socket)
+    visible_ids = visible_commit_ids(socket)
+
+    keys_to_expand =
+      ids
+      |> Enum.reject(&(&1 in visible_ids))
+      |> Enum.map(&Commit.run_key_for(commits, &1))
+      |> Enum.reject(&is_nil/1)
+
+    update(socket, :expanded_run_keys, &MapSet.union(&1, MapSet.new(keys_to_expand)))
+  end
+
+  defp my_commit_ids(socket) do
+    reviewing_ids =
+      socket |> commits() |> Enum.filter(&Commit.being_reviewed_by?(&1, username(socket))) |> Enum.map(& &1.id)
+
+    Enum.reject([socket.assigns.your_last_selected_commit_id | reviewing_ids], &is_nil/1)
+  end
+
+  defp visible_commit_ids(socket) do
+    for {:commit, commit} <- Commit.collapse_runs(commits(socket), socket.assigns.expanded_run_keys),
+        into: MapSet.new(),
+        do: commit.id
+  end
+
+  defp run_authors(1), do: "this author"
+  defp run_authors(_), do: "these authors"
 
   defp assign_commits(socket, commits) do
     socket

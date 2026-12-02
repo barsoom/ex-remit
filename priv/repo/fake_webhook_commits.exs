@@ -13,7 +13,7 @@ port =
     System.get_env("PORT") |> String.to_integer()
   end
 
-send_commits = fn repo, author, count ->
+send_commits = fn repo, author, count, committer ->
   json =
     Jason.encode!(
       %{
@@ -28,7 +28,7 @@ send_commits = fn repo, author, count ->
           |> Enum.map(fn _i ->
             %{
               author: %{email: Faker.email(), username: author},
-              committer: %{email: Faker.email(), username: Faker.username()},
+              committer: %{email: Faker.email(), username: committer || Faker.username()},
               id: Faker.sha(),
               url: "https://example.com/",
               message: Faker.message_with_co_authors(Faker.message(), co_authors),
@@ -62,7 +62,8 @@ if opts[:repo] || opts[:author] do
   repo = Keyword.get(opts, :repo, Faker.repo())
   author = Keyword.get(opts, :author, Faker.username())
   count = Keyword.get(opts, :count, 5)
-  send_commits.(repo, author, count)
+  # A given author commits their own commits, as is typical, so their batches are listed as such.
+  send_commits.(repo, author, count, opts[:author])
 else
   batches =
     if teams != [] do
@@ -74,7 +75,7 @@ else
       [{Faker.repo(), Faker.username(), Keyword.get(opts, :count, 5)}]
     end
 
-  Enum.each(batches, fn {repo, author, count} -> send_commits.(repo, author, count) end)
+  Enum.each(batches, fn {repo, author, count} -> send_commits.(repo, author, count, nil) end)
 end
 
 IO.puts("")
